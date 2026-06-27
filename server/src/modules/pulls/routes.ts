@@ -129,6 +129,31 @@ export default async function pullsRoutes(appBase: FastifyInstance) {
       }
     }
 
+    // Latest review-BATCH cost per PR for the list's COST column. A single
+    // "Run Review" inserts all its agent_runs up front in one loop, so a batch's
+    // rows share a near-identical ran_at; the latest batch = runs whose ran_at is
+    // within BATCH_WINDOW_MS of the PR's newest run. Cost = sum of those runs'
+    // priced cost_usd (nulls ignored); a batch with no priced run stays absent →
+    // the UI shows "—", not "$0.00".
+    const BATCH_WINDOW_MS = 60_000;
+    const costByPr = new Map<string, number>();
+    if (prIds.length > 0) {
+      const runRows = await container.db
+        .select({ prId: t.agentRuns.prId, ranAt: t.agentRuns.ranAt, costUsd: t.agentRuns.costUsd })
+        .from(t.agentRuns)
+        .where(and(inArray(t.agentRuns.prId, prIds), eq(t.agentRuns.status, 'done')))
+        .orderBy(desc(t.agentRuns.ranAt));
+      const anchorByPr = new Map<string, number>();
+      for (const r of runRows) {
+        if (!r.prId) continue;
+        const ts = r.ranAt.getTime();
+        const anchor = anchorByPr.get(r.prId);
+        if (anchor === undefined) anchorByPr.set(r.prId, ts);
+        else if (anchor - ts > BATCH_WINDOW_MS) continue; // pre-dates the latest batch
+        if (r.costUsd != null) costByPr.set(r.prId, (costByPr.get(r.prId) ?? 0) + r.costUsd);
+      }
+    }
+
     const now = Date.now();
     return rows.map((r) => {
       const review = latestReviewByPr.get(r.id);
@@ -153,6 +178,7 @@ export default async function pullsRoutes(appBase: FastifyInstance) {
         opened_at: r.openedAt?.toISOString() ?? null,
         updated_at: r.updatedAt?.toISOString() ?? null,
         score: review ? review.score : null,
+        cost_usd: costByPr.get(r.id) ?? null,
       };
     });
   });
