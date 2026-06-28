@@ -30,6 +30,13 @@ export function rollupSeverities(rows: { severity: string }[]): SeverityCounts {
   return c;
 }
 
+/** Collapse a markdown rationale to a one-line plain-text snippet for the
+ *  PR-list FINDINGS hover preview (keeps the list payload small). */
+export function findingSnippet(md: string, max = 240): string {
+  const flat = md.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max).trimEnd()}…` : flat;
+}
+
 /**
  * Review-freshness status for the PR list. Merged/closed PRs keep their GitHub
  * merge state; open PRs map to:

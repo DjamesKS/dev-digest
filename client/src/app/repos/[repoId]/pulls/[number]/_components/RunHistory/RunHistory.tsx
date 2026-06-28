@@ -2,7 +2,7 @@
 
 import React from "react";
 import { useTranslations } from "next-intl";
-import { Badge, Icon, CircularScore, type IconName } from "@devdigest/ui";
+import { Badge, Icon, CircularScore, SeverityCounts, type IconName, type Severity, type SeverityTally } from "@devdigest/ui";
 import type { RunSummary, PrCommit } from "@devdigest/shared";
 import { formatCost } from "../RunTraceDrawer/helpers";
 
@@ -88,16 +88,20 @@ function tsOf(s: string | null | undefined): number {
 export function RunHistory({
   runs,
   commits = [],
+  severityByRun,
   onOpenTrace,
   onGoToReview,
   onDelete,
 }: {
   runs: RunSummary[];
   commits?: PrCommit[];
+  /** run_id → findings tally by severity (derived from the persisted reviews). */
+  severityByRun?: Map<string, SeverityTally>;
   /** Open the trace + log drawer for a run (the logs icon). */
   onOpenTrace: (runId: string) => void;
-  /** Jump to this run's inline review accordion below (clicking the agent name). */
-  onGoToReview?: (runId: string) => void;
+  /** Jump to this run's inline review accordion below. Clicking the agent name
+   *  passes no severity; clicking a severity level filters the panel to it. */
+  onGoToReview?: (runId: string, severity?: Severity) => void;
   onDelete?: (runId: string) => void;
 }) {
   const t = useTranslations("prReview");
@@ -189,12 +193,28 @@ export function RunHistory({
                   {r.error}
                 </div>
               )}
-              {settled && (
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  {t("runStatus.findings", { count: r.findings_count ?? 0 })}
-                  {(r.blockers ?? 0) > 0 ? t("runStatus.blockers", { count: r.blockers ?? 0 }) : ""}
-                </div>
-              )}
+              {settled && (() => {
+                const counts = severityByRun?.get(r.run_id);
+                const total = counts
+                  ? counts.critical + counts.warning + counts.suggestion
+                  : r.findings_count ?? 0;
+                const blockers = r.blockers ?? 0;
+                return (
+                  <div style={{ display: "flex", alignItems: "center", fontSize: 12, color: "var(--text-muted)" }}>
+                    {counts && total > 0 ? (
+                      <SeverityCounts
+                        counts={counts}
+                        onClickLevel={
+                          onGoToReview ? (sev) => onGoToReview(r.run_id, sev) : undefined
+                        }
+                      />
+                    ) : (
+                      <span>{t("runStatus.findings", { count: total })}</span>
+                    )}
+                    {blockers > 0 ? <span>{t("runStatus.blockers", { count: blockers })}</span> : null}
+                  </div>
+                );
+              })()}
             </div>
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, fontSize: 11, color: "var(--text-muted)", flexShrink: 0 }}>
               {r.ran_at && <span>{new Date(r.ran_at).toLocaleTimeString()}</span>}

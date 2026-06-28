@@ -6,7 +6,7 @@
 "use client";
 
 import React from "react";
-import { Icon, Badge } from "@devdigest/ui";
+import { Icon, Badge, type Severity } from "@devdigest/ui";
 import type { ReviewRecord, Verdict } from "@devdigest/shared";
 import { FindingsPanel } from "../FindingsPanel";
 import { VerdictBanner } from "../VerdictBanner";
@@ -31,6 +31,7 @@ export function ReviewRunAccordion({
   headSha,
   targetRunId = null,
   targetNonce = 0,
+  targetSeverity = null,
 }: {
   review: ReviewRecord;
   prId: string;
@@ -41,13 +42,23 @@ export function ReviewRunAccordion({
    *  (driven from the Timeline: clicking an agent name navigates here). */
   targetRunId?: string | null;
   targetNonce?: number;
+  /** Severity to pre-filter the findings panel to (set when a timeline severity
+   *  level is clicked); null filters nothing. */
+  targetSeverity?: Severity | null;
 }) {
   const [open, setOpen] = React.useState(defaultOpen);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
+  // Severity filter handed to this run's FindingsPanel. The nonce re-applies it
+  // even when the same level is re-clicked; chips inside the panel can override.
+  const [sevFilter, setSevFilter] = React.useState<{ severity: Severity | null; n: number }>({
+    severity: null,
+    n: 0,
+  });
   React.useEffect(() => {
     if (review.run_id && review.run_id === targetRunId) {
       setOpen(true);
       rootRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setSevFilter({ severity: targetSeverity ?? null, n: targetNonce });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetRunId, targetNonce, review.run_id]);
@@ -152,6 +163,8 @@ export function ReviewRunAccordion({
             prId={prId}
             repoFullName={repoFullName}
             headSha={headSha}
+            severityFilter={sevFilter.severity}
+            severityNonce={sevFilter.n}
           />
         </div>
       )}

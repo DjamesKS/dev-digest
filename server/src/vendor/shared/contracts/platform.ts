@@ -154,6 +154,20 @@ export type Repo = z.infer<typeof Repo>;
 export const PrStatus = z.enum(['needs_review', 'reviewed', 'stale', 'open', 'closed', 'merged']);
 export type PrStatus = z.infer<typeof PrStatus>;
 
+// One finding shown in the PR-list FINDINGS hover preview (latest batch, top
+// few by severity; list endpoint only — `rationale` is a plain-text snippet).
+export const PrFindingPreview = z.object({
+  id: z.string(),
+  severity: z.string(),
+  category: z.string(),
+  title: z.string(),
+  file: z.string(),
+  line: z.number().int(),
+  confidence: z.number(),
+  rationale: z.string(),
+});
+export type PrFindingPreview = z.infer<typeof PrFindingPreview>;
+
 export const PrMeta = z.object({
   id: z.string().nullish(),
   number: z.number().int(),
@@ -173,6 +187,18 @@ export const PrMeta = z.object({
   // Latest review-batch cost in USD (sum of the runs from the most recent
   // "Run Review"; list endpoint only). Null/absent until a priced run exists.
   cost_usd: z.number().nullish(),
+  // Latest review-batch findings tally by severity (list endpoint only).
+  // Null/absent until the PR has been reviewed.
+  findings: z
+    .object({
+      critical: z.number().int(),
+      warning: z.number().int(),
+      suggestion: z.number().int(),
+    })
+    .nullish(),
+  // Top findings of the latest batch for the list's hover preview (capped;
+  // list endpoint only). Null/absent until reviewed.
+  findings_preview: z.array(PrFindingPreview).nullish(),
 });
 export type PrMeta = z.infer<typeof PrMeta>;
 
