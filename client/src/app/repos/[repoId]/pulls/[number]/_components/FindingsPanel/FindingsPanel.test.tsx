@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import type { FindingRecord } from "@devdigest/shared";
 import messages from "../../../../../../../../messages/en/prReview.json";
@@ -40,6 +40,55 @@ function renderWithIntl(ui: React.ReactElement) {
     </NextIntlClientProvider>,
   );
 }
+
+function mkFinding(id: string, severity: FindingRecord["severity"], title: string): FindingRecord {
+  return {
+    id,
+    severity,
+    category: "security",
+    title,
+    file: "src/x.ts",
+    start_line: 1,
+    end_line: 1,
+    rationale: "r",
+    suggestion: null,
+    confidence: 0.95,
+    kind: "finding",
+    trifecta_components: null,
+    evidence: null,
+    review_id: "r1",
+    accepted_at: null,
+    dismissed_at: null,
+  };
+}
+
+const MIXED: FindingRecord[] = [
+  mkFinding("c1", "CRITICAL", "Crit issue"),
+  mkFinding("w1", "WARNING", "Warn issue"),
+  mkFinding("s1", "SUGGESTION", "Sugg issue"),
+];
+
+describe("FindingsPanel — severity filter", () => {
+  it("a filter chip narrows the list to the chosen level", () => {
+    renderWithIntl(<FindingsPanel findings={MIXED} prId="pr1" />);
+    expect(screen.getByText("Crit issue")).toBeInTheDocument();
+    expect(screen.getByText("Warn issue")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Warning/ }));
+    expect(screen.getByText("Warn issue")).toBeInTheDocument();
+    expect(screen.queryByText("Crit issue")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sugg issue")).not.toBeInTheDocument();
+  });
+
+  it("applies an external severityFilter (e.g. from a timeline level click)", () => {
+    renderWithIntl(
+      <FindingsPanel findings={MIXED} prId="pr1" severityFilter="CRITICAL" severityNonce={1} />,
+    );
+    expect(screen.getByText("Crit issue")).toBeInTheDocument();
+    expect(screen.queryByText("Warn issue")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sugg issue")).not.toBeInTheDocument();
+  });
+});
 
 describe("FindingsPanel (smoke)", () => {
   it("renders the toolbar + a finding card", () => {

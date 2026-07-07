@@ -6,7 +6,12 @@
  * + age, so it gets unit coverage independent of the route's queries.
  */
 import { describe, it, expect } from 'vitest';
-import { deriveReviewStatus, rollupSeverities, STALE_DAYS } from '../src/modules/pulls/status.js';
+import {
+  deriveReviewStatus,
+  rollupSeverities,
+  findingSnippet,
+  STALE_DAYS,
+} from '../src/modules/pulls/status.js';
 
 const DAY = 86_400_000;
 const now = Date.UTC(2026, 5, 11);
@@ -64,5 +69,17 @@ describe('rollupSeverities', () => {
 
   it('is all-zero for no findings', () => {
     expect(rollupSeverities([])).toEqual({ critical: 0, warning: 0, suggestion: 0 });
+  });
+});
+
+describe('findingSnippet', () => {
+  it('collapses whitespace/newlines to a single-line snippet', () => {
+    expect(findingSnippet('Line 12 has\n  a  secret.\n')).toBe('Line 12 has a secret.');
+  });
+
+  it('truncates with an ellipsis past the max length', () => {
+    const out = findingSnippet('x'.repeat(300), 240);
+    expect(out.endsWith('…')).toBe(true);
+    expect(out.length).toBe(241); // 240 chars + ellipsis
   });
 });

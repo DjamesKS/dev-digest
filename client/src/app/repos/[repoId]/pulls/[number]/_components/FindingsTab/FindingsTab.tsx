@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback } from "react";
-import { Icon, Badge, Button, SectionLabel, EmptyState } from "@devdigest/ui";
+import { Icon, Badge, Button, SectionLabel, EmptyState, type Severity, type SeverityTally } from "@devdigest/ui";
 import { RunStatus } from "../RunStatus";
 import { RunHistory } from "../RunHistory/RunHistory";
 import { ReviewRunAccordion } from "../ReviewRunAccordion";
@@ -63,12 +63,31 @@ export function FindingsTab({
     [onDelete],
   );
 
+  // Per-run findings tally by severity, derived from the persisted reviews so
+  // the timeline counts match the accordions below exactly (same source). Keyed
+  // by run_id to line up with the timeline's RunSummary rows.
+  const severityByRun = React.useMemo(() => {
+    const m = new Map<string, SeverityTally>();
+    for (const review of runs) {
+      if (!review.run_id) continue;
+      const c = m.get(review.run_id) ?? { critical: 0, warning: 0, suggestion: 0 };
+      for (const f of review.findings) {
+        if (f.severity === "CRITICAL") c.critical += 1;
+        else if (f.severity === "WARNING") c.warning += 1;
+        else if (f.severity === "SUGGESTION") c.suggestion += 1;
+      }
+      m.set(review.run_id, c);
+    }
+    return m;
+  }, [runs]);
+
   // Timeline → Review-runs navigation: clicking an agent name in the timeline
-  // opens + scrolls to that run's accordion below. The nonce re-triggers the
-  // scroll even when the same run is clicked twice.
-  const [target, setTarget] = React.useState<{ runId: string; n: number } | null>(null);
-  const handleGoToReview = useCallback((runId: string) => {
-    setTarget((p) => ({ runId, n: (p?.n ?? 0) + 1 }));
+  // opens + scrolls to that run's accordion below; clicking a severity level
+  // also filters that run's findings to it. The nonce re-triggers the scroll +
+  // filter even when the same run/level is clicked twice.
+  const [target, setTarget] = React.useState<{ runId: string; severity?: Severity; n: number } | null>(null);
+  const handleGoToReview = useCallback((runId: string, severity?: Severity) => {
+    setTarget((p) => ({ runId, severity, n: (p?.n ?? 0) + 1 }));
   }, []);
 
   return (
@@ -131,6 +150,7 @@ export function FindingsTab({
           <RunHistory
             runs={prRuns ?? []}
             commits={prCommits}
+            severityByRun={severityByRun}
             onOpenTrace={handleOpenTrace}
             onGoToReview={handleGoToReview}
             onDelete={handleDelete}
@@ -164,6 +184,7 @@ export function FindingsTab({
             headSha={headSha}
             targetRunId={target?.runId ?? null}
             targetNonce={target?.n ?? 0}
+            targetSeverity={target?.severity ?? null}
           />
         ))
       )}

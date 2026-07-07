@@ -4,8 +4,8 @@
  * a settled run is colored/labelled by its denormalized blocker/finding counts,
  * and shows the review score ring.
  */
-import { describe, it, expect, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import type { RunSummary } from "@devdigest/shared";
 import messages from "../../../../../../../../messages/en/prReview.json";
@@ -30,6 +30,7 @@ function run(o: Partial<RunSummary>): RunSummary {
     ran_at: "2026-06-11T18:44:34.000Z",
     score: null,
     blockers: null,
+    cost_usd: null,
     ...o,
   };
 }
@@ -71,5 +72,47 @@ describe("RunHistory — outcome badge", () => {
   it("a running run reads 'running'", () => {
     renderRuns([run({ status: "running", score: null, blockers: null })]);
     expect(screen.getByText("running")).toBeInTheDocument();
+  });
+});
+
+describe("RunHistory — per-severity findings", () => {
+  it("splits findings by level (with blockers) and filters that run on click", () => {
+    const onGoToReview = vi.fn();
+    render(
+      <NextIntlClientProvider locale="en" messages={{ prReview: messages }}>
+        <RunHistory
+          runs={[run({ status: "done", findings_count: 3, blockers: 2, score: 40 })]}
+          severityByRun={new Map([["run-1", { critical: 2, warning: 1, suggestion: 0 }]])}
+          onOpenTrace={() => {}}
+          onGoToReview={onGoToReview}
+        />
+      </NextIntlClientProvider>,
+    );
+    const crit = screen.getByRole("button", { name: "Critical: 2" });
+    expect(crit).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Warning: 1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Suggestion/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/2 blockers/)).toBeInTheDocument();
+
+    fireEvent.click(crit);
+    expect(onGoToReview).toHaveBeenCalledWith("run-1", "CRITICAL");
+  });
+
+  it("falls back to the flat finding count when no per-severity tally is given", () => {
+    renderRuns([run({ status: "done", findings_count: 3, blockers: 0, score: 72 })]);
+    expect(screen.getByText("3 finding(s)")).toBeInTheDocument();
+  });
+});
+
+describe("RunHistory — tokens · cost", () => {
+  it("a settled run shows total tokens and cost next to the timestamp", () => {
+    renderRuns([run({ status: "done", tokens_in: 9000, tokens_out: 119, cost_usd: 0.0013, score: 90, blockers: 0 })]);
+    expect(screen.getByText(/9,119 tok · \$0\.0013/)).toBeInTheDocument();
+  });
+
+  it("a settled run without cost data shows '—', not '$0.00'", () => {
+    renderRuns([run({ status: "done", tokens_in: 100, tokens_out: 50, cost_usd: null, score: 90, blockers: 0 })]);
+    expect(screen.getByText(/150 tok · —/)).toBeInTheDocument();
+    expect(screen.queryByText(/\$0\.00/)).not.toBeInTheDocument();
   });
 });

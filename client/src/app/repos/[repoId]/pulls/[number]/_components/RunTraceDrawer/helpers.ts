@@ -26,3 +26,14 @@ export function formatSeconds(ms: number): string {
 export function formatTokens(tokensIn: number, tokensOut: number): string {
   return `${(tokensIn / 1000).toFixed(0)}k→${(tokensOut / 1000).toFixed(1)}k`;
 }
+
+/**
+ * USD cost of a run (e.g. "$0.06", "$0.014", "$0.0013"). A run without cost
+ * data → "—", never "$0.00". Up to 4 decimals with trailing zeros trimmed, so
+ * tiny costs stay legible without padding larger ones.
+ */
+export function formatCost(costUsd: number | null | undefined): string {
+  if (costUsd == null) return "—";
+  const s = costUsd.toFixed(4).replace(/\.?0+$/, "");
+  return `$${s || "0"}`;
+}

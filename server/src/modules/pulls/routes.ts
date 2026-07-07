@@ -1,13 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { and, desc, eq, inArray } from 'drizzle-orm';
-import type { PrMeta, PrDetail, GitHubClient, PrReviewComment } from '@devdigest/shared';
+import type {
+  PrMeta,
+  PrDetail,
+  PrFindingPreview,
+  GitHubClient,
+  PrReviewComment,
+} from '@devdigest/shared';
 import { PrCommentInput } from '@devdigest/shared';
 import * as t from '../../db/schema.js';
 import { getContext } from '../_shared/context.js';
 import { IdParams } from '../_shared/schemas.js';
 import { AppError, NotFoundError } from '../../platform/errors.js';
-import { deriveReviewStatus } from './status.js';
+import { deriveReviewStatus, rollupSeverities, findingSnippet, type SeverityCounts } from './status.js';
 
 /**
  * F1 — pulls module. PR import via Octokit (list + per-PR detail).
@@ -111,21 +117,122 @@ export default async function pullsRoutes(appBase: FastifyInstance) {
       }
     }
 
-    // Latest-review SCORE per PR for the list's score ring. Computed on read
-    // from reviews (no FK denorm); the list is small, so one IN-query + JS
-    // grouping is cheap. (The per-severity FINDINGS breakdown is intentionally
-    // not surfaced on the list — findings live on the PR detail page.)
+    // The latest "Run Review" inserts one review row per agent with a near-
+    // identical createdAt; reviews within BATCH_WINDOW_MS of a PR's newest
+    // review form its latest batch (mirrors the COST batching just below).
+    const BATCH_WINDOW_MS = 60_000;
+
+    // Latest-review SCORE + per-severity FINDINGS breakdown per PR for the list.
+    // Computed on read from reviews (no FK denorm); the list is small, so a
+    // couple of IN-queries + JS grouping is cheap. The score is the latest
+    // single review's; the findings tally aggregates the latest review BATCH.
     const prIds = rows.map((r) => r.id);
     const latestReviewByPr = new Map<string, { score: number | null }>();
+    // review_id → pr_id for every review in each PR's latest batch.
+    const batchReviewToPr = new Map<string, string>();
     if (prIds.length > 0) {
       const reviewRows = await container.db
-        .select({ prId: t.reviews.prId, score: t.reviews.score })
+        .select({
+          id: t.reviews.id,
+          prId: t.reviews.prId,
+          score: t.reviews.score,
+          createdAt: t.reviews.createdAt,
+        })
         .from(t.reviews)
         .where(and(inArray(t.reviews.prId, prIds), eq(t.reviews.kind, 'review')))
         .orderBy(desc(t.reviews.createdAt));
-      // Rows are newest-first → first seen per PR is the latest review.
+      // Rows are newest-first → first seen per PR is the latest review (its
+      // score), and reviews within BATCH_WINDOW_MS of it are the latest batch.
+      const anchorByPr = new Map<string, number>();
       for (const rv of reviewRows) {
         if (!latestReviewByPr.has(rv.prId)) latestReviewByPr.set(rv.prId, { score: rv.score });
+        const ts = rv.createdAt.getTime();
+        const anchor = anchorByPr.get(rv.prId);
+        if (anchor === undefined) anchorByPr.set(rv.prId, ts);
+        else if (anchor - ts > BATCH_WINDOW_MS) continue; // pre-dates the latest batch
+        batchReviewToPr.set(rv.id, rv.prId);
+      }
+    }
+
+    // Tally the latest batch's findings by severity AND collect a small, sorted
+    // preview (for the list's FINDINGS hover card) — both grouped back to the PR
+    // from the same rows so the counts and the preview can never disagree.
+    const PREVIEW_LIMIT = 8;
+    const SEV_RANK: Record<string, number> = { CRITICAL: 0, WARNING: 1, SUGGESTION: 2 };
+    const findingsByPr = new Map<string, SeverityCounts>();
+    const previewByPr = new Map<string, PrFindingPreview[]>();
+    if (batchReviewToPr.size > 0) {
+      const findingRows = await container.db
+        .select({
+          id: t.findings.id,
+          reviewId: t.findings.reviewId,
+          severity: t.findings.severity,
+          category: t.findings.category,
+          title: t.findings.title,
+          file: t.findings.file,
+          startLine: t.findings.startLine,
+          confidence: t.findings.confidence,
+          rationale: t.findings.rationale,
+        })
+        .from(t.findings)
+        .where(inArray(t.findings.reviewId, [...batchReviewToPr.keys()]));
+      const groupByPr = new Map<string, typeof findingRows>();
+      for (const f of findingRows) {
+        const prId = batchReviewToPr.get(f.reviewId);
+        if (!prId) continue;
+        let arr = groupByPr.get(prId);
+        if (!arr) {
+          arr = [];
+          groupByPr.set(prId, arr);
+        }
+        arr.push(f);
+      }
+      for (const [prId, fr] of groupByPr) {
+        findingsByPr.set(prId, rollupSeverities(fr));
+        // Most-severe first, then most-confident; cap so the payload stays small.
+        const preview = [...fr]
+          .sort(
+            (a, b) =>
+              (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
+              b.confidence - a.confidence,
+          )
+          .slice(0, PREVIEW_LIMIT)
+          .map((f) => ({
+            id: f.id,
+            severity: f.severity,
+            category: f.category,
+            title: f.title,
+            file: f.file,
+            line: f.startLine,
+            confidence: f.confidence,
+            rationale: findingSnippet(f.rationale),
+          }));
+        previewByPr.set(prId, preview);
+      }
+    }
+
+    // Latest review-BATCH cost per PR for the list's COST column. A single
+    // "Run Review" inserts all its agent_runs up front in one loop, so a batch's
+    // rows share a near-identical ran_at; the latest batch = runs whose ran_at is
+    // within BATCH_WINDOW_MS of the PR's newest run. Cost = sum of those runs'
+    // priced cost_usd (nulls ignored); a batch with no priced run stays absent →
+    // the UI shows "—", not "$0.00". Reuses BATCH_WINDOW_MS from the score/
+    // findings rollup above.
+    const costByPr = new Map<string, number>();
+    if (prIds.length > 0) {
+      const runRows = await container.db
+        .select({ prId: t.agentRuns.prId, ranAt: t.agentRuns.ranAt, costUsd: t.agentRuns.costUsd })
+        .from(t.agentRuns)
+        .where(and(inArray(t.agentRuns.prId, prIds), eq(t.agentRuns.status, 'done')))
+        .orderBy(desc(t.agentRuns.ranAt));
+      const anchorByPr = new Map<string, number>();
+      for (const r of runRows) {
+        if (!r.prId) continue;
+        const ts = r.ranAt.getTime();
+        const anchor = anchorByPr.get(r.prId);
+        if (anchor === undefined) anchorByPr.set(r.prId, ts);
+        else if (anchor - ts > BATCH_WINDOW_MS) continue; // pre-dates the latest batch
+        if (r.costUsd != null) costByPr.set(r.prId, (costByPr.get(r.prId) ?? 0) + r.costUsd);
       }
     }
 
@@ -153,6 +260,13 @@ export default async function pullsRoutes(appBase: FastifyInstance) {
         opened_at: r.openedAt?.toISOString() ?? null,
         updated_at: r.updatedAt?.toISOString() ?? null,
         score: review ? review.score : null,
+        cost_usd: costByPr.get(r.id) ?? null,
+        // Reviewed PRs always carry a tally (zeroes when the batch found
+        // nothing); never-reviewed PRs stay null so the UI shows "—".
+        findings: review
+          ? findingsByPr.get(r.id) ?? { critical: 0, warning: 0, suggestion: 0 }
+          : null,
+        findings_preview: review ? previewByPr.get(r.id) ?? [] : null,
       };
     });
   });

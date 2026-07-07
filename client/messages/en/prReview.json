@@ -29,7 +29,13 @@
   "panel": {
     "hideLowConfidence": "Hide low confidence",
     "noMatchTitle": "No findings match",
-    "noMatchBody": "Adjust the filters above, or run a review to generate findings."
+    "noMatchBody": "Adjust the filters above, or run a review to generate findings.",
+    "filter": {
+      "all": "All",
+      "critical": "Critical",
+      "warning": "Warning",
+      "suggestion": "Suggestion"
+    }
   },
   "runReview": {
     "runAll": "Run all enabled agents",
@@ -91,8 +97,14 @@
       "author": "Author",
       "size": "Size",
       "score": "Score",
+      "findings": "Findings",
       "status": "Status",
+      "cost": "Cost",
       "updated": "Updated"
+    },
+    "findingsHover": {
+      "title": "{count} findings",
+      "more": "+{count} more"
     },
     "filesCount": "{count} files",
     "errorTitle": "Couldn’t load pull requests",
