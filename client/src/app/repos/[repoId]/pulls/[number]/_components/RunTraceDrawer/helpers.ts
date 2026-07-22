@@ -37,3 +37,10 @@ export function formatCost(costUsd: number | null | undefined): string {
   const s = costUsd.toFixed(4).replace(/\.?0+$/, "");
   return `$${s || "0"}`;
 }
+
+/** Rough token estimate for a prompt-assembly block (chars/4) — a client-side
+    display aid only, not the real per-slot token accounting (that's server-side
+    total tokens_in/out already shown in the Stats section). */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}

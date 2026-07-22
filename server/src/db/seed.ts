@@ -6,7 +6,10 @@ import {
   GENERAL_REVIEWER_PROMPT,
   SECURITY_REVIEWER_PROMPT,
   PERFORMANCE_REVIEWER_PROMPT,
+  TEST_QUALITY_REVIEWER_PROMPT,
+  API_CONTRACT_REVIEWER_PROMPT,
 } from './seed-prompts.js';
+import { TEST_QUALITY_RUBRIC_SKILL, API_CONTRACT_GUARD_SKILL } from './seed-skills.js';
 
 /** Default provider/model for the built-in reviewer agents. */
 const DEFAULT_PROVIDER = 'openrouter' as const;
@@ -21,8 +24,16 @@ const DEFAULT_MODEL = 'deepseek/deepseek-v4-flash';
  * with a few findings, and the three built-in agents (General + Security +
  * Performance), all on the default openrouter/deepseek-v4-flash provider+model.
  *
- * Course lessons populate the other tables (skills, conventions, memory, eval,
- * …) once their features are built — they start empty here.
+ * Also seeds the "Skills" demo: two reusable skills (test-quality-rubric,
+ * api-contract-guard) each snapshotted into `skill_versions` v1, two agents
+ * that use them (Test Quality Reviewer, API Contract Reviewer) linked via
+ * `agent_skills`, and two demo PRs (#501, #502) designed to visibly benefit
+ * from those skills when reviewed — deliberately left WITHOUT a seeded
+ * review/findings row so a human can run the agent live, with vs without the
+ * skill attached, and see the difference.
+ *
+ * Course lessons populate the other tables (conventions, memory, eval, …) once
+ * their features are built — they start empty here.
  */
 
 export const DEFAULT_WORKSPACE_NAME = 'default';
@@ -218,6 +229,245 @@ export async function seed(db: Db): Promise<{ workspaceId: string; userId: strin
       .from(t.agents)
       .where(and(eq(t.agents.workspaceId, workspaceId), eq(t.agents.name, a.name)));
     if (!existing) await db.insert(t.agents).values(a);
+  }
+
+  // ---- Skills demo: two reusable skills ----
+  // Skill bodies live in ./seed-skills.ts (mirrored in docs/agent-prompts/skills/*.md).
+  let [testQualitySkill] = await db
+    .select()
+    .from(t.skills)
+    .where(and(eq(t.skills.workspaceId, workspaceId), eq(t.skills.name, 'test-quality-rubric')));
+  if (!testQualitySkill) {
+    [testQualitySkill] = await db
+      .insert(t.skills)
+      .values({
+        workspaceId,
+        name: 'test-quality-rubric',
+        description:
+          'Flags uncovered branches, missing corner cases, and over-mocked or flaky tests.',
+        type: 'rubric',
+        source: 'manual',
+        body: TEST_QUALITY_RUBRIC_SKILL,
+        enabled: true,
+        version: 1,
+      })
+      .returning();
+
+    // Snapshot version 1 into skill_versions, exactly like the repository's
+    // insert() would — we bypass that layer here, so `GET /skills/:id/versions`
+    // still has something to show for a freshly seeded skill.
+    await db.insert(t.skillVersions).values({
+      skillId: testQualitySkill!.id,
+      version: 1,
+      body: TEST_QUALITY_RUBRIC_SKILL,
+    });
+  }
+  const testQualitySkillId = testQualitySkill!.id;
+
+  let [apiContractSkill] = await db
+    .select()
+    .from(t.skills)
+    .where(and(eq(t.skills.workspaceId, workspaceId), eq(t.skills.name, 'api-contract-guard')));
+  if (!apiContractSkill) {
+    [apiContractSkill] = await db
+      .insert(t.skills)
+      .values({
+        workspaceId,
+        name: 'api-contract-guard',
+        description: "Flags breaking changes to a route's request/response contract.",
+        type: 'convention',
+        source: 'manual',
+        body: API_CONTRACT_GUARD_SKILL,
+        enabled: true,
+        version: 1,
+      })
+      .returning();
+
+    await db.insert(t.skillVersions).values({
+      skillId: apiContractSkill!.id,
+      version: 1,
+      body: API_CONTRACT_GUARD_SKILL,
+    });
+  }
+  const apiContractSkillId = apiContractSkill!.id;
+
+  // ---- Skills demo: two agents that use them ----
+  let [testQualityAgent] = await db
+    .select()
+    .from(t.agents)
+    .where(and(eq(t.agents.workspaceId, workspaceId), eq(t.agents.name, 'Test Quality Reviewer')));
+  if (!testQualityAgent) {
+    [testQualityAgent] = await db
+      .insert(t.agents)
+      .values({
+        workspaceId,
+        name: 'Test Quality Reviewer',
+        description:
+          'Flags uncovered branches, missing corner cases, and over-mocked or flaky tests.',
+        provider: DEFAULT_PROVIDER,
+        model: DEFAULT_MODEL,
+        systemPrompt: TEST_QUALITY_REVIEWER_PROMPT,
+        enabled: true,
+        version: 1,
+        createdBy: userId,
+      })
+      .returning();
+  }
+  const testQualityAgentId = testQualityAgent!.id;
+
+  let [apiContractAgent] = await db
+    .select()
+    .from(t.agents)
+    .where(and(eq(t.agents.workspaceId, workspaceId), eq(t.agents.name, 'API Contract Reviewer')));
+  if (!apiContractAgent) {
+    [apiContractAgent] = await db
+      .insert(t.agents)
+      .values({
+        workspaceId,
+        name: 'API Contract Reviewer',
+        description: "Flags breaking changes to a route's request/response contract.",
+        provider: DEFAULT_PROVIDER,
+        model: DEFAULT_MODEL,
+        systemPrompt: API_CONTRACT_REVIEWER_PROMPT,
+        enabled: true,
+        version: 1,
+        createdBy: userId,
+      })
+      .returning();
+  }
+  const apiContractAgentId = apiContractAgent!.id;
+
+  // ---- Skills demo: link each agent to its skill ----
+  await db
+    .insert(t.agentSkills)
+    .values({ agentId: testQualityAgentId, skillId: testQualitySkillId, order: 0 })
+    .onConflictDoNothing();
+  await db
+    .insert(t.agentSkills)
+    .values({ agentId: apiContractAgentId, skillId: apiContractSkillId, order: 0 })
+    .onConflictDoNothing();
+
+  // ---- Skills demo: two demo PRs on acme/payments-api ----
+  // Unlike PR #482, these leave `patch` populated with real unified-diff hunk
+  // text: the fabricated repo has no real clone, so diff-loader.ts falls back
+  // to reconstructing the diff from pr_files.patch (see diff-loader.ts /
+  // diffFromPrFiles) — without it there would be nothing to review.
+  // No reviews/findings are seeded for either: the point is to run the new
+  // agent live, with vs without its skill attached, and see the difference.
+
+  // PR #501 — happy-path-only test addition (Test Quality Rubric should flag
+  // the missing corner cases: over-refund, invalid paymentId, double refund,
+  // negative amount).
+  let [prA] = await db
+    .select()
+    .from(t.pullRequests)
+    .where(and(eq(t.pullRequests.repoId, repoId), eq(t.pullRequests.number, 501)));
+  if (!prA) {
+    [prA] = await db
+      .insert(t.pullRequests)
+      .values({
+        workspaceId,
+        repoId,
+        number: 501,
+        title: 'Add tests for refund creation',
+        author: 'jamie.ruiz',
+        branch: 'test/refund-creation',
+        base: 'main',
+        headSha: 'b2c3d4e5f6a7',
+        additions: 10,
+        deletions: 0,
+        filesCount: 1,
+        status: 'needs_review',
+        body: 'Adds a unit test covering the happy-path refund creation flow.',
+      })
+      .returning();
+
+    await db.insert(t.prFiles).values({
+      prId: prA!.id,
+      path: 'src/api/refunds.test.ts',
+      additions: 10,
+      deletions: 0,
+      patch: `@@ -0,0 +1,10 @@
++import { describe, it, expect } from 'vitest';
++import { createRefund } from './refunds';
++
++describe('createRefund', () => {
++  it('creates a refund for a valid payment', async () => {
++    const refund = await createRefund({ paymentId: 'pay_123', amount: 500 });
++    expect(refund.status).toBe('succeeded');
++    expect(refund.amount).toBe(500);
++  });
++});`,
+    });
+
+    await db.insert(t.prCommits).values({
+      prId: prA!.id,
+      sha: 'b2c3d4e5f6a7',
+      message: 'Add happy-path test for createRefund',
+      author: 'jamie.ruiz',
+    });
+  }
+
+  // PR #502 — refund handler response-shape simplification, dropping `amount`
+  // and renaming `status` -> `state` (API Contract Guard should flag this as a
+  // breaking change for existing callers).
+  let [prB] = await db
+    .select()
+    .from(t.pullRequests)
+    .where(and(eq(t.pullRequests.repoId, repoId), eq(t.pullRequests.number, 502)));
+  if (!prB) {
+    [prB] = await db
+      .insert(t.pullRequests)
+      .values({
+        workspaceId,
+        repoId,
+        number: 502,
+        title: 'Refund handler: simplify response shape',
+        author: 'marisa.koch',
+        branch: 'refactor/refund-response',
+        base: 'main',
+        headSha: 'c3d4e5f6a7b8',
+        additions: 5,
+        deletions: 6,
+        filesCount: 1,
+        status: 'needs_review',
+        body:
+          "Simplifies the refund handler's response payload down to { id, state } " +
+          'to match the refund-state model used elsewhere.',
+      })
+      .returning();
+
+    await db.insert(t.prFiles).values({
+      prId: prB!.id,
+      path: 'src/api/refunds.ts',
+      additions: 5,
+      deletions: 6,
+      patch: `@@ -18,12 +18,11 @@ export async function refundHandler(req: RefundRequest, reply: FastifyReply) {
+   const { paymentId, amount } = req.body;
+   const payment = await getPayment(paymentId);
+   if (!payment) {
+     return reply.status(404).send({ error: 'payment_not_found' });
+   }
+-  const refund = await processRefund(payment, amount);
+-  return reply.status(200).send({
+-    id: refund.id,
+-    status: refund.status,
+-    amount: refund.amount,
+-  });
++  const refund = await processRefund(payment, amount);
++  return reply.status(200).send({
++    id: refund.id,
++    state: refund.status,
++  });
+ }`,
+    });
+
+    await db.insert(t.prCommits).values({
+      prId: prB!.id,
+      sha: 'c3d4e5f6a7b8',
+      message: 'Simplify refund response shape',
+      author: 'marisa.koch',
+    });
   }
 
   return { workspaceId, userId };

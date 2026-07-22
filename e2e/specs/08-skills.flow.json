@@ -1,0 +1,10 @@
+{
+  "name": "Skills page renders a seeded skill",
+  "description": "Loads /skills and confirms a seeded skill (test-quality-rubric) is rendered by SkillCard. Exercises the skills list route and its API fetch.",
+  "steps": [
+    { "cmd": ["open", "{BASE}/skills"], "label": "load the skills page" },
+    { "cmd": ["wait", "--url", "/skills"], "label": "skills route reached" },
+    { "cmd": ["wait", "--load", "networkidle"], "label": "skills fetch settles" },
+    { "cmd": ["wait", "--text", "test-quality-rubric"], "label": "seeded skill card is visible" }
+  ]
+}

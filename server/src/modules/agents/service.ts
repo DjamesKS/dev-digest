@@ -10,6 +10,7 @@ import type {
 } from '@devdigest/shared';
 import { AgentsRepository } from './repository.js';
 import { toAgentDto, toAgentVersionDto } from './helpers.js';
+import { ValidationError } from '../../platform/errors.js';
 
 /**
  * A2 — agents service. Business logic for the Agents tab + Agent Editor.
@@ -144,6 +145,9 @@ export class AgentsService {
   /**
    * Set / reorder the agent's linked skills. If `skillIds` is provided, replaces
    * the whole set in that order. Returns the resulting ordered links.
+   *
+   * Every id must exist in the SAME workspace as the agent — an unknown or
+   * foreign skill id is rejected (422) before any link is written.
    */
   async setSkills(
     workspaceId: string,
@@ -152,11 +156,19 @@ export class AgentsService {
   ): Promise<AgentSkillLink[] | undefined> {
     const agent = await this.repo.getById(workspaceId, agentId);
     if (!agent) return undefined;
+    if (skillIds.length > 0) {
+      const existing = await this.container.skillsRepo.existsInWorkspace(workspaceId, skillIds);
+      const unknown = skillIds.filter((id) => !existing.has(id));
+      if (unknown.length > 0) throw new ValidationError('Unknown skill id(s)', { unknown });
+    }
     await this.repo.setSkills(agentId, skillIds);
     return this.skillLinks(agentId);
   }
 
-  /** Link a single skill (append or set order) — additive to existing links. */
+  /**
+   * Link a single skill (append or set order) — additive to existing links.
+   * The skill must exist in the agent's workspace (422 otherwise).
+   */
   async linkSkill(
     workspaceId: string,
     agentId: string,
@@ -165,8 +177,12 @@ export class AgentsService {
   ): Promise<AgentSkillLink[] | undefined> {
     const agent = await this.repo.getById(workspaceId, agentId);
     if (!agent) return undefined;
-    const existing = await this.repo.linkedSkills(agentId);
-    const resolvedOrder = order ?? existing.length;
+    const existing = await this.container.skillsRepo.existsInWorkspace(workspaceId, [skillId]);
+    if (!existing.has(skillId)) {
+      throw new ValidationError('Unknown skill id(s)', { unknown: [skillId] });
+    }
+    const existingLinks = await this.repo.linkedSkills(agentId);
+    const resolvedOrder = order ?? existingLinks.length;
     await this.repo.linkSkill(agentId, skillId, resolvedOrder);
     return this.skillLinks(agentId);
   }
